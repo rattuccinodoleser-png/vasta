@@ -1,0 +1,72 @@
+name: Build Vasta APK
+
+# Berjalan otomatis saat vasta-project.zip atau berkas ini diunggah/diubah, atau manual (Run workflow).
+on:
+  push:
+    paths:
+      - 'vasta-project.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ekstrak proyek
+        run: unzip -q vasta-project.zip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Siapkan Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build APK debug
+        working-directory: vasta-project
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee ../build.log
+
+      - name: Unit test (tidak menggagalkan build)
+        working-directory: vasta-project
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle --no-daemon :app:testDebugUnitTest 2>&1 | tee ../test.log
+
+      - name: Ringkasan error build
+        if: failure()
+        run: |
+          {
+            echo '## Error build (salin blok ini dan kirim ke Claude)'
+            echo '```'
+            grep -E "^e: |error:|What went wrong|FAILED" -A3 build.log | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ringkasan unit test
+        if: always()
+        run: |
+          {
+            echo '## Hasil unit test'
+            echo '```'
+            grep -E "FAILED|tests completed|BUILD" test.log 2>/dev/null | head -60 || echo "tidak ada log tes"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Unggah APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vasta-debug-apk
+          path: vasta-project/app/build/outputs/apk/debug/*.apk
