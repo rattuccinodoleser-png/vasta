@@ -1,22 +1,31 @@
 name: Build Vasta APK
 
-# Berjalan otomatis saat vasta-project.zip atau berkas ini diunggah/diubah, atau manual (Run workflow).
 on:
   push:
     paths:
-      - 'vasta-project.zip'
+      - '*.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Ekstrak proyek
-        run: unzip -q vasta-project.zip
+      - name: Ekstrak proyek (zip terbaru)
+        run: |
+          ZIP=""; BEST=0
+          for f in *.zip; do
+            t=$(git log -1 --format=%ct -- "$f")
+            if [ "$t" -gt "$BEST" ]; then BEST=$t; ZIP="$f"; fi
+          done
+          echo "Memakai berkas: $ZIP"
+          unzip -q "$ZIP"
+          ls
 
       - uses: actions/setup-java@v4
         with:
@@ -32,11 +41,18 @@ jobs:
         with:
           gradle-version: 8.10.2
 
-      - name: Build APK debug
+      - name: Build APK debug (cadangan)
         working-directory: vasta-project
         run: |
           set -o pipefail
           gradle --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee ../build.log
+
+      - name: Build APK release (cepat)
+        working-directory: vasta-project
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee ../release.log
 
       - name: Unit test (tidak menggagalkan build)
         working-directory: vasta-project
@@ -45,7 +61,7 @@ jobs:
           set -o pipefail
           gradle --no-daemon :app:testDebugUnitTest 2>&1 | tee ../test.log
 
-      - name: Ringkasan error build
+      - name: Ringkasan error build debug
         if: failure()
         run: |
           {
@@ -53,6 +69,21 @@ jobs:
             echo '```'
             grep -E "^e: |error:|What went wrong|FAILED" -A3 build.log | head -150
             echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ringkasan build release
+        if: always()
+        run: |
+          {
+            echo '## Build release'
+            if ls vasta-project/app/build/outputs/apk/release/*.apk > /dev/null 2>&1; then
+              echo 'Berhasil. Unduh artifact vasta-release-apk.'
+            else
+              echo 'GAGAL. Salin blok ini dan kirim ke Claude (APK debug tetap bisa dipakai):'
+              echo '```'
+              grep -E "^e: |error:|Missing class|What went wrong|FAILED|R8" -A3 release.log 2>/dev/null | head -120
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Ringkasan unit test
@@ -65,8 +96,16 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Unggah APK
+      - name: Unggah APK release
+        uses: actions/upload-artifact@v4
+        with:
+          name: vasta-release-apk
+          path: vasta-project/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+
+      - name: Unggah APK debug
         uses: actions/upload-artifact@v4
         with:
           name: vasta-debug-apk
           path: vasta-project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
